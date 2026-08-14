@@ -168,6 +168,35 @@ export function formatSessionRoster(headers: readonly SessionHeader[]): string[]
     .map(header => `${header.id}  ${new Date(header.createdAt).toISOString()}  ${header.cwd ?? '<no cwd>'}`)
 }
 
+/** Normalize an absolute path for stable comparison across case and separator differences. */
+function normalizeCwd(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** Return sessions created in `cwd`, newest first. */
+export function sessionsInCwd(headers: readonly SessionHeader[], cwd: string): SessionHeader[] {
+  const target = normalizeCwd(cwd)
+  return headers
+    .filter(header => header.cwd !== undefined && normalizeCwd(header.cwd) === target)
+    .sort((left, right) => right.createdAt - left.createdAt)
+}
+
+/** Resolve a startup-selection answer to a resume id, a fresh session, or exit. */
+export function resolveStartupChoice(
+  answer: string | null,
+  sessions: readonly SessionHeader[],
+): { kind: 'resume'; id: string } | { kind: 'new' } | { kind: 'exit' } {
+  const trimmed = (answer ?? '').trim()
+  if (trimmed === '') return { kind: 'new' }
+  if (trimmed === 'q' || trimmed === 'quit') return { kind: 'exit' }
+  const index = Number(trimmed)
+  if (Number.isInteger(index) && index >= 1 && index <= sessions.length) {
+    const session = sessions[index - 1]
+    if (session !== undefined) return { kind: 'resume', id: session.id }
+  }
+  return { kind: 'new' }
+}
+
 /**
  * Stream one durable session event to the terminal. Assistant text is streamed
  * token-by-token from `assistant/chunk`; tool calls print as a compact
@@ -369,7 +398,31 @@ export async function run(ctx: Context, config: Config, io: TuiIo, inputFactory:
     return
   }
 
-  const ok = await switchSession(config.resume === undefined ? { kind: 'new' } : { kind: 'resume', id: config.resume })
+  // Without an explicit `--resume`, offer the sessions already created in this
+  // folder first (the claude-code / opencode habit: cd in, pick up where you
+  // left off). An empty answer or `n` starts fresh; a number resumes; `q` exits.
+  let initial: { kind: 'new' } | { kind: 'resume'; id: string } = { kind: 'new' }
+  if (config.resume === undefined) {
+    const localSessions = sessionsInCwd(await ctx.sessionPersistence.list(), process.cwd())
+    if (localSessions.length > 0) {
+      out(`\n${localSessions.length} previous session(s) in this folder:\n`)
+      localSessions.forEach((header, index) => {
+        out(`  ${index + 1}. ${header.id}  ${new Date(header.createdAt).toISOString()}\n`)
+      })
+      const answer = await input.nextLine('resume [1-…] / Enter for new / q to quit > ')
+      initial = resolveStartupChoice(answer, localSessions)
+    }
+  } else {
+    initial = { kind: 'resume', id: config.resume }
+  }
+
+  if (initial.kind === 'exit') {
+    input.close()
+    io.exit(0)
+    return
+  }
+
+  const ok = await switchSession(initial)
   if (!ok) {
     input.close()
     io.exit(1)

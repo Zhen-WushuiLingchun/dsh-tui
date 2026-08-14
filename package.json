@@ -1,7 +1,7 @@
 {
   "name": "dsh-tui",
   "description": "An interactive terminal (TUI) bundle for DeepSeek Harness: a readline REPL that streams assistant/tool output, resumes persisted sessions, and answers approval and ask-user prompts in the terminal.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.mjs",
@@ -21,7 +21,8 @@
     "cordis.patch.yml"
   ],
   "scripts": {
-    "prepare": "tsdown"
+    "prepare": "tsdown",
+    "test": "node test/startup-picker.test.mjs"
   },
   "dsh": {
     "bundle": {

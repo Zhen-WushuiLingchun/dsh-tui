@@ -41,11 +41,29 @@ That allowance is permission to run this package's code at install time. Only al
 ## Run
 
 ```sh
-dsh --profile tui               # start a fresh session
-dsh --profile tui --resume <id> # resume a persisted session
+dsh --profile tui               # start a fresh session (or pick a past one, below)
+dsh --profile tui --resume <id> # resume a specific session, skipping the picker
 dsh --profile tui --list        # list persisted sessions and exit
 dsh --profile tui --help        # this app's flags
 ```
+
+### Startup session picker
+
+With no `--resume`, the REPL first lists the persisted sessions created in the **current working directory** and asks which to resume — the `cd`-into-a-folder-and-pick-up-where-you-left-off habit:
+
+```
+3 previous session(s) in this folder:
+  1. session-…  2026-08-14T03:11:15.051Z
+  2. session-…  2026-08-14T03:10:59.273Z
+  3. session-…  2026-08-14T03:10:08.591Z
+resume [1-…] / Enter for new / q to quit >
+```
+
+- a number (`1`, `2`, …) resumes that session;
+- an empty answer starts a fresh session;
+- `q` quits.
+
+Sessions from other directories are hidden — each folder has its own list, so `cd D:\project && dsh-tui` resumes that project's own conversations.
 
 ### In-REPL commands
 
