@@ -16,16 +16,27 @@ import type { Agent, AgentSetup, ModelSelection, ModelSelectionRef } from '@deep
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
+import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { ApprovalOutcome, ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { AskUserQuestionAnswer, AskUserQuestionOption, AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 // Empty type imports carry the loader Context merge for the settlement await
-// and the cmdline Context merge for the appExit host value.
+// and the plugin inventory, the cmdline merge for the appExit host value, and
+// the session-projection merge for the token meter's `contextPressure` read.
+// All three are read through `ctx.get`, never injected: this bundle mounts over
+// whatever a profile happens to load, so an absent service must degrade the
+// status strip rather than block the boot.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
-import { createHost, renderApp, type Host, type PendingPrompt, type StreamItem } from './ui.tsx'
+import type {} from '@deepseek-ai/dsh-session-projection'
+import { createHost, renderApp, type PendingPrompt, type UiState } from './ui.tsx'
+import { foldEvent, type StreamItem } from './stream.ts'
+import { EMPTY_TELEMETRY, readContextUsage, readInventory, type Telemetry } from './telemetry.ts'
+
+export { formatContext, formatTokens, readContextUsage, readInventory } from './telemetry.ts'
+
+export { foldEvent, renderToolArgs, summarizeToolCall } from './stream.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'tui-runner'
@@ -142,14 +153,6 @@ export function parseCommand(line: string): TuiCommand {
   return { kind: 'message', text: line }
 }
 
-/** Flatten and bound one tool-call arguments string for a single terminal line. */
-export function renderToolArgs(raw: string): string {
-  const single = raw.trim().replace(/\s+/g, ' ')
-  if (single === '') return ''
-  const max = 200
-  return single.length > max ? `${single.slice(0, max)}…` : single
-}
-
 /** One persisted session rendered as one roster line, newest first. */
 export function formatSessionRoster(headers: readonly SessionHeader[]): string[] {
   return [...headers]
@@ -184,33 +187,6 @@ export function resolveStartupChoice(
     if (session !== undefined) return { kind: 'resume', id: session.id }
   }
   return { kind: 'new' }
-}
-
-/** Fold one session event into stream items, appending to the given array. */
-export function foldEvent(items: StreamItem[], event: SessionEvent): void {
-  switch (event.type) {
-    case 'assistant/message': {
-      for (const block of event.data.message.content) {
-        if (block.type === 'text' && block.text !== '') {
-          items.push({ kind: 'assistant', text: block.text })
-        }
-      }
-      break
-    }
-    case 'tool/call':
-      items.push({ kind: 'tool', name: event.data.name, args: renderToolArgs(event.data.arguments), status: 'running' })
-      break
-    case 'tool/result':
-      items.push({ kind: 'tool', name: 'result', args: '', status: event.data.error === undefined ? 'done' : 'error' })
-      break
-    case 'turn/end':
-      if (event.data.reason.kind === 'error') {
-        items.push({ kind: 'system', text: `✖ ${event.data.reason.error.code}: ${event.data.reason.error.message}` })
-      }
-      break
-    default:
-      break
-  }
 }
 
 /** Resolve one numeric (or comma-separated) answer against an option list. */
@@ -267,8 +243,47 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
 
   // One host, one render. The startup picker and the main loop are phases of
   // the same mounted App, so OpenTUI owns stdin exactly once.
-  const host = createHost({ items: [], prompt: null, statusLine: 'starting…' })
+  const host = createHost({
+    items: [],
+    prompt: null,
+    cwd: process.cwd(),
+    model: '',
+    session: '',
+    telemetry: EMPTY_TELEMETRY,
+    notice: 'starting…',
+    phase: 'idle',
+  })
   let current: LiveSession | undefined
+
+  /**
+   * Re-read the runtime facts the status strip shows.
+   *
+   * Both services are optional reads rather than injected dependencies: this
+   * bundle mounts over whatever a profile happens to load, and a profile
+   * without a token meter or without a loader must still get a terminal. The
+   * inventory is loader state (cheap, and only changes on a config reload);
+   * the context projection is folded by the harness, so reading it is a
+   * snapshot, not a measurement.
+   */
+  const refreshTelemetry = (): void => {
+    const next: Telemetry = {
+      context: readContextUsage(ctx.get('sessionProjections'), current?.agent.session),
+      inventory: readInventory(ctx.get('loader')),
+    }
+    const state = host.get()
+    const previous = state.telemetry
+    // Repainting on every session event would be wasteful; the strip only moves
+    // when one of these four numbers does.
+    if (
+      previous.context.used === next.context.used
+      && previous.context.window === next.context.window
+      && previous.context.source === next.context.source
+      && previous.inventory.plugins === next.inventory.plugins
+      && previous.inventory.mcp === next.inventory.mcp
+      && previous.inventory.known === next.inventory.known
+    ) return
+    host.set({ ...state, telemetry: next })
+  }
 
   const pushItem = (item: StreamItem): void => {
     const state = host.get()
@@ -278,6 +293,11 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
   const setPrompt = (prompt: PendingPrompt | null): void => {
     const state = host.get()
     host.set({ ...state, prompt })
+  }
+
+  const setPhase = (phase: UiState['phase']): void => {
+    const state = host.get()
+    host.set({ ...state, phase })
   }
 
   const switchSession = async (target: { kind: 'new' } | { kind: 'resume'; id: string }): Promise<boolean> => {
@@ -290,8 +310,13 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
       const state = host.get()
       host.set({
         ...state,
-        statusLine: `${selection.provider}/${selection.model}  ${next.agent.session.id}`,
+        model: `${selection.provider}/${selection.model}`,
+        session: next.agent.session.id,
+        notice: '',
       })
+      // A resumed session already carries context pressure, and the plugin
+      // inventory is only knowable once the tree has settled.
+      refreshTelemetry()
       return true
     } catch (error) {
       pushItem({ kind: 'system', text: `dsh: ${error instanceof Error ? error.message : String(error)}` })
@@ -306,7 +331,6 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
       io.exit(1)
       return false
     }
-    pushItem({ kind: 'system', text: `resumed ${current.agent.session.id}` })
     return true
   }
 
@@ -335,13 +359,21 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
           return
         case 'message': {
           if (command.text.trim() === '' || current === undefined) return
-          pushItem({ kind: 'system', text: `> ${command.text}` })
-          current.agent.followup(createUserMessage({
-            content: [{ type: 'text', text: command.text }],
-            source: { kind: 'user' },
-          }))
-          await current.agent.whenIdle()
-          await ctx.sessions.flush(current.agent.session)
+          const live = current
+          pushItem({ kind: 'user', text: command.text })
+          // The rail reports the turn as in flight until the agent settles, so
+          // a long silent tool step never looks like a hang.
+          setPhase('working')
+          try {
+            live.agent.followup(createUserMessage({
+              content: [{ type: 'text', text: command.text }],
+              source: { kind: 'user' },
+            }))
+            await live.agent.whenIdle()
+            await ctx.sessions.flush(live.agent.session)
+          } finally {
+            setPhase('idle')
+          }
           return
         }
         default:
@@ -414,6 +446,9 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     const items = host.get().items
     foldEvent(items, event)
     host.set({ ...host.get(), items })
+    // Context pressure only moves when the session log does, so the strip is
+    // refreshed here rather than on a timer.
+    refreshTelemetry()
   })
 
   // Resolve the startup session. With an explicit `--resume`, activate it
@@ -431,7 +466,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
           return
         }
         setPrompt(null)
-        host.set({ ...host.get(), statusLine: 'starting…' })
+        host.set({ ...host.get(), notice: 'starting…' })
         submitHandler = () => {}
         void activate(choice).then((ready) => {
           if (ready) submitHandler = mainSubmit
@@ -439,13 +474,17 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
       }
       setPrompt({
         kind: 'session-pick',
-        sessions: localSessions.map(header => `${header.id}  ${new Date(header.createdAt).toISOString()}`),
+        sessions: localSessions.map(header => ({ id: header.id, startedAt: header.createdAt })),
       })
-      host.set({ ...host.get(), statusLine: 'pick a session to resume, or start fresh' })
+      host.set({ ...host.get(), notice: '' })
     } else {
       await activate({ kind: 'new' })
     }
   }
+
+  // The picker path activates after the UI mounts, so seed the inventory now:
+  // the loader has settled by here even when no session exists yet.
+  refreshTelemetry()
 
   await renderApp(host)
 }

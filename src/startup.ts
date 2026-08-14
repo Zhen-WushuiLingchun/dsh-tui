@@ -39,16 +39,16 @@ interface TuiOptions {
  */
 function tuiCommand(): Command {
   return new Command()
-    .name('dsh --profile tui')
+    .name('dsh-tui')
     .description('Open an interactive terminal chat over the DeepSeek Harness.')
     .helpOption('-h, --help', 'show this help')
     .option('--resume <id>', 'resume the persisted session with this id')
     .option('--list', 'print the persisted session roster and exit')
     .addHelpText('after', `
 Examples:
-  dsh --profile tui                    start a fresh session
-  dsh --profile tui --resume <id>      resume a persisted session
-  dsh --profile tui --list             list persisted sessions and exit
+  dsh-tui                    start a fresh session
+  dsh-tui --resume <id>      resume a persisted session
+  dsh-tui --list             list persisted sessions and exit
 `)
 }
 
