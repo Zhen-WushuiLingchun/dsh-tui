@@ -10,10 +10,14 @@
 
 import { spawn } from 'node:child_process'
 
-const child = spawn('dsh', ['--profile', 'tui', ...process.argv.slice(2)], {
-  stdio: 'inherit',
-  shell: process.platform === 'win32',
-})
+const args = ['--profile', 'tui', ...process.argv.slice(2)]
+const command = process.platform === 'win32'
+  ? 'cmd.exe'
+  : 'dsh'
+const argv = process.platform === 'win32'
+  ? ['/d', '/s', '/c', 'dsh', ...args]
+  : args
+const child = spawn(command, argv, { stdio: 'inherit' })
 child.on('error', (error) => {
   const code = /** @type {NodeJS.ErrnoException} */ (error).code
   if (code === 'ENOENT') {
