@@ -49,7 +49,7 @@ function solidTransformPlugin() {
 }
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/startup.ts', 'src/ui.tsx'],
+  entry: ['src/index.ts', 'src/startup.ts', 'src/ui.tsx', 'src/stream.ts', 'src/hole.ts', 'src/telemetry.ts'],
   outDir: 'lib',
   format: ['esm'],
   platform: 'node',

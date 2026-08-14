@@ -1,7 +1,7 @@
 {
   "name": "dsh-tui",
-  "description": "An interactive terminal (TUI) bundle for DeepSeek Harness, rendered with OpenTUI (SolidJS): streams assistant/tool output in a colored live interface, resumes persisted sessions with an arrow-key picker, and answers approval and ask-user prompts in the terminal.",
-  "version": "0.3.0",
+  "description": "An Event Horizon-themed DeepSeek Harness TUI with a persistent composer, markdown replies, collapsible reasoning/tool activity, and session resume.",
+  "version": "0.4.0",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.mjs",
@@ -17,11 +17,13 @@
   "files": [
     "lib",
     "bin/dsh-tui.js",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "docs/images/*.png"
   ],
   "scripts": {
     "prepare": "tsdown",
-    "test": "node test/startup-picker.test.mjs && node --experimental-ffi test/tui-smoke.test.mjs"
+    "test": "node test/startup-picker.test.mjs && node test/event-fold.test.mjs && node --experimental-ffi test/layout.test.mjs && node --experimental-ffi test/tui-smoke.test.mjs",
+    "preview": "node --experimental-ffi scripts/preview.mjs"
   },
   "dsh": {
     "bundle": {
@@ -32,7 +34,8 @@
     "@opentui/core": "0.5.3",
     "@opentui/solid": "0.5.3",
     "commander": "^15.0.0",
-    "solid-js": "1.9.12"
+    "solid-js": "1.9.12",
+    "web-tree-sitter": "0.25.10"
   },
   "devDependencies": {
     "@babel/core": "7.28.0",
