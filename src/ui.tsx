@@ -2,13 +2,14 @@
  * dsh-tui UI layer: OpenTUI (SolidJS) components in the style of opencode's
  * terminal interface. The message stream renders assistant text as markdown,
  * tool calls as colored rows, and a single `<input>` line collects the next
- * message or prompt answer.
+ * message or prompt answer. The startup session picker is arrow-key driven
+ * through `useKeyboard` instead of the input line.
  *
  * @module dsh-tui/ui
  */
 
-import { createSignal, For, Show } from "solid-js"
-import { render } from "@opentui/solid"
+import { createEffect, createSignal, For, Show } from "solid-js"
+import { render, testRender, useKeyboard } from "@opentui/solid"
 
 /** opencode's dark palette (from its error-component fallback). */
 export const palette = {
@@ -97,21 +98,13 @@ function StreamRow(props: { item: StreamItem }) {
   )
 }
 
-/** The prompt hint shown above the input line. */
+/** The prompt hint shown above the input line (approval and question only). */
 function PromptHint(props: { prompt: PendingPrompt | null }) {
   const prompt = () => props.prompt
   return (
     <Show when={prompt() !== null}>
       <Show when={(prompt()!).kind === "approval"} fallback={
-        <Show when={(prompt()!).kind === "question"} fallback={
-          <box flexDirection="column">
-            <text fg={palette.primary}>{(prompt()! as Extract<PendingPrompt, { kind: "session-pick" }>).sessions.length} previous session(s) in this folder:</text>
-            <For each={(prompt()! as Extract<PendingPrompt, { kind: "session-pick" }>).sessions}>
-              {(line, i) => <text fg={palette.muted}>  {i() + 1}. {line}</text>}
-            </For>
-            <text fg={palette.muted}>resume [1-…] / Enter for new / q to quit</text>
-          </box>
-        }>
+        <Show when={(prompt()!).kind === "question"} fallback={null}>
           {(q) => {
             const question = q() as Extract<PendingPrompt, { kind: "question" }>
             return (
@@ -142,18 +135,55 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
   const host = props.host
   const [state, setState] = createSignal(host.get())
   const [inputValue, setInputValue] = createSignal("")
+  const [selectedIndex, setSelectedIndex] = createSignal(0)
   host.subscribe(() => setState(host.get()))
+
+  const prompt = () => state().prompt
+  const isPick = () => prompt()?.kind === "session-pick"
+  const pickSessions = () => (prompt()?.kind === "session-pick" ? prompt().sessions : [])
+
+  // Reset the highlight whenever a new prompt appears.
+  createEffect(() => {
+    if (prompt() !== null) setSelectedIndex(0)
+  })
 
   const submit = (value: string) => {
     setInputValue("")
     host.submit(value)
   }
 
+  const submitPick = () => {
+    if (selectedIndex() < pickSessions().length) submit(String(selectedIndex() + 1))
+    else submit("n")
+  }
+
+  useKeyboard((event) => {
+    if (!isPick()) return
+    const name = event.name.toLowerCase()
+    const total = pickSessions().length + 1
+    if (name === "up" || (event.ctrl && !event.meta && !event.shift && name === "p")) {
+      event.preventDefault()
+      setSelectedIndex((i) => (i - 1 + total) % total)
+    } else if (name === "down" || (event.ctrl && !event.meta && !event.shift && name === "n")) {
+      event.preventDefault()
+      setSelectedIndex((i) => (i + 1) % total)
+    } else if (name === "return") {
+      event.preventDefault()
+      submitPick()
+    } else if (name === "escape" || name === "q") {
+      event.preventDefault()
+      submit("q")
+    } else if (name === "n") {
+      event.preventDefault()
+      submit("n")
+    }
+  })
+
   const placeholder = () => {
-    const p = state().prompt
+    const p = prompt()
     if (p === null) return "Type a message, or /help"
     if (p.kind === "approval") return "y / n"
-    if (p.kind === "session-pick") return "1-…, Enter for new, q to quit"
+    if (p.kind === "session-pick") return ""
     return p.options.length > 0 ? "1-…" : "your answer"
   }
 
@@ -163,22 +193,42 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
         <For each={state().items}>
           {(item) => <StreamRow item={item} />}
         </For>
-        <PromptHint prompt={state().prompt} />
+        <Show when={isPick()} fallback={<PromptHint prompt={prompt()} />}>
+          <box flexDirection="column">
+            <text fg={palette.primary}>{pickSessions().length} previous session(s) in this folder:</text>
+            <For each={pickSessions()}>
+              {(line, i) => {
+                const active = () => i() === selectedIndex()
+                return (
+                  <text fg={active() ? palette.primary : palette.muted}>
+                    {active() ? "❯ " : "  "}{i() + 1}. {line}
+                  </text>
+                )
+              }}
+            </For>
+            <text fg={selectedIndex() === pickSessions().length ? palette.primary : palette.muted}>
+              {selectedIndex() === pickSessions().length ? "❯ " : "  "}n. New session
+            </text>
+            <text fg={palette.muted}>↑/↓ move · Enter resume · n new · q quit</text>
+          </box>
+        </Show>
       </box>
-      <box flexDirection="row" paddingTop={1}>
-        <text fg={palette.success}>❯ </text>
-        <box flexGrow={1}>
-          <input
-            value={inputValue()}
-            placeholder={placeholder()}
-            fg={palette.text}
-            onInput={setInputValue}
-            onSubmit={submit}
-          />
+      <Show when={!isPick()}>
+        <box flexDirection="row" paddingTop={1}>
+          <text fg={palette.success}>❯ </text>
+          <box flexGrow={1}>
+            <input
+              value={inputValue()}
+              placeholder={placeholder()}
+              fg={palette.text}
+              onInput={setInputValue}
+              onSubmit={submit}
+            />
+          </box>
         </box>
-      </box>
+      </Show>
       <box paddingTop={1} paddingBottom={1} flexDirection="row" justifyContent="space-between">
-        <text fg={palette.muted}>{state().statusLine}</text>
+        <text fg={palette.muted}>{isPick() ? "pick a session to resume, or start fresh" : state().statusLine}</text>
         <text fg={palette.muted}>Ctrl+C to quit</text>
       </box>
     </box>
@@ -188,4 +238,9 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
 /** Mount the App through OpenTUI's renderer. Hosts in a .ts entry (no JSX) call this. */
 export function renderApp(host: Host & { setSubmit(handler: (value: string) => void): void }): Promise<void> {
   return render(() => <App host={host} />)
+}
+
+/** Mount the App through OpenTUI's test renderer (no TTY required), for smoke tests. */
+export function testRenderApp(host: Host & { setSubmit(handler: (value: string) => void): void }) {
+  return testRender(() => <App host={host} />)
 }

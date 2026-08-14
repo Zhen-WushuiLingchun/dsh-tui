@@ -5,7 +5,7 @@ An interactive terminal (TUI) bundle for [DeepSeek Harness](https://github.com/d
 What you get:
 
 - **Colored terminal UI** — assistant text, tool calls (`⏺ name args`), errors (`✖`), and the input line render as a live OpenTUI/SolidJS interface with a status bar showing the model and session.
-- **Session persistence** — every session lands in the normal `$DSH_HOME/sessions` store, so `--list` and `--resume` reopen prior conversations.
+- **Session persistence** — every session lands in the normal `$DSH_HOME/sessions` store, so `--list` and `--resume` reopen prior conversations, with an arrow-key startup picker to resume a session in the current folder.
 - **Approval & questions in the terminal** — `approval/request` prompts (`[y/N]`) and `ask_user` questions (numbered single/multi-select, or free text) answer right in the REPL.
 - **Full tool surface** — mounts over `@deepseek-ai/dsh-base`, so shell, filesystem, skills, subagents, workflows, goals, and every other base tool stay available.
 
@@ -56,19 +56,20 @@ dsh --profile tui --help        # this app's flags
 
 ### Startup session picker
 
-With no `--resume`, the REPL first lists the persisted sessions created in the **current working directory** and asks which to resume — the `cd`-into-a-folder-and-pick-up-where-you-left-off habit:
+With no `--resume`, the REPL first lists the persisted sessions created in the **current working directory** and lets you pick one with the arrow keys — the `cd`-into-a-folder-and-pick-up-where-you-left-off habit:
 
 ```
-3 previous session(s) in this folder:
-  1. session-…  2026-08-14T03:11:15.051Z
-  2. session-…  2026-08-14T03:10:59.273Z
-  3. session-…  2026-08-14T03:10:08.591Z
-resume [1-…] / Enter for new / q to quit >
+2 previous session(s) in this folder:
+❯ 1. session-…  2026-08-14T03:43:54.355Z
+  2. session-…  2026-08-14T03:20:32.686Z
+  n. New session
+↑/↓ move · Enter resume · n new · q quit
 ```
 
-- a number (`1`, `2`, …) resumes that session;
-- an empty answer starts a fresh session;
-- `q` quits.
+- `↑`/`↓` move the highlight (wrapping around);
+- `Enter` resumes the highlighted session;
+- `n` (or highlighting the `New session` row and pressing Enter) starts a fresh session;
+- `q` (or `Esc`) quits.
 
 Sessions from other directories are hidden — each folder has its own list, so `cd D:\project && dsh-tui` resumes that project's own conversations.
 

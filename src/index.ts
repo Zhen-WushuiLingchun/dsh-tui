@@ -238,7 +238,7 @@ function fail(io: TuiIo, error: unknown): void {
 }
 
 /**
- * Run the interactive REPL end to end, rendering through OpenTUI.
+ * Run the interactive REPL end to end, rendering through OpenTUI exactly once.
  * @param ctx - plugin context carrying core services and the launcher-provided exit request.
  * @param config - validated resume/list config.
  * @param io - process-facing effects.
@@ -265,46 +265,19 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     return
   }
 
-  // Without an explicit `--resume`, offer the sessions already created in this
-  // folder first (the claude-code / opencode habit: cd in, pick up where you
-  // left off). An empty answer or `n` starts fresh; a number resumes; `q` exits.
-  let initial: { kind: 'new' } | { kind: 'resume'; id: string } | { kind: 'exit' } = { kind: 'new' }
-  if (config.resume === undefined) {
-    const localSessions = sessionsInCwd(await ctx.sessionPersistence.list(), process.cwd())
-    if (localSessions.length > 0) {
-      const host = createHost({ items: [], prompt: null, statusLine: 'pick a session to resume, or start fresh' })
-      const wait = new Promise<string | null>((resolve) => {
-        host.setSubmit((value) => {
-          host.set({ items: [], prompt: null, statusLine: 'pick a session to resume, or start fresh' })
-          resolve(value)
-        })
-      })
-      host.set({
-        items: [],
-        prompt: {
-          kind: 'session-pick',
-          sessions: localSessions.map(header => `${header.id}  ${new Date(header.createdAt).toISOString()}`),
-        },
-        statusLine: 'pick a session to resume, or start fresh',
-      })
-      await renderApp(host)
-      const answer = await wait
-      initial = resolveStartupChoice(answer, localSessions)
-    }
-  } else {
-    initial = { kind: 'resume', id: config.resume }
-  }
-
-  if (initial.kind === 'exit') {
-    io.exit(0)
-    return
-  }
-
-  let current: LiveSession | undefined
+  // One host, one render. The startup picker and the main loop are phases of
+  // the same mounted App, so OpenTUI owns stdin exactly once.
   const host = createHost({ items: [], prompt: null, statusLine: 'starting…' })
+  let current: LiveSession | undefined
+
   const pushItem = (item: StreamItem): void => {
     const state = host.get()
     host.set({ ...state, items: [...state.items, item] })
+  }
+
+  const setPrompt = (prompt: PendingPrompt | null): void => {
+    const state = host.get()
+    host.set({ ...state, prompt })
   }
 
   const switchSession = async (target: { kind: 'new' } | { kind: 'resume'; id: string }): Promise<boolean> => {
@@ -326,39 +299,78 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     }
   }
 
-  const ok = await switchSession(initial)
-  if (!ok) {
-    io.exit(1)
-    return
+  /** Activate one startup target and report readiness through the system stream. */
+  const activate = async (target: { kind: 'new' } | { kind: 'resume'; id: string }): Promise<boolean> => {
+    const ok = await switchSession(target)
+    if (!ok || current === undefined) {
+      io.exit(1)
+      return false
+    }
+    pushItem({ kind: 'system', text: `resumed ${current.agent.session.id}` })
+    return true
   }
-  const active = current
-  if (active === undefined) {
-    io.exit(1)
-    return
+
+  // The main input loop: submit parses the line as a command or a message.
+  const mainSubmit = (line: string): void => {
+    const command = parseCommand(line)
+    void (async () => {
+      switch (command.kind) {
+        case 'exit': {
+          if (current !== undefined) await ctx.sessions.flush(current.agent.session)
+          io.exit(0)
+          return
+        }
+        case 'list': {
+          await printRoster()
+          return
+        }
+        case 'new':
+          await switchSession({ kind: 'new' })
+          return
+        case 'resume':
+          await switchSession({ kind: 'resume', id: command.id })
+          return
+        case 'help':
+          pushItem({ kind: 'system', text: HELP_TEXT })
+          return
+        case 'message': {
+          if (command.text.trim() === '' || current === undefined) return
+          pushItem({ kind: 'system', text: `> ${command.text}` })
+          current.agent.followup(createUserMessage({
+            content: [{ type: 'text', text: command.text }],
+            source: { kind: 'user' },
+          }))
+          await current.agent.whenIdle()
+          await ctx.sessions.flush(current.agent.session)
+          return
+        }
+        default:
+          return
+      }
+    })().catch((error: unknown) => { fail(io, error) })
   }
-  pushItem({ kind: 'system', text: `resumed ${active.agent.session.id}` })
-  const setPrompt = (prompt: PendingPrompt | null): void => {
-    const state = host.get()
-    host.set({ ...state, prompt })
-  }
+
+  // The one active submit handler, routed per phase. The main loop is the
+  // default; `ask` and the startup picker swap it temporarily and restore it.
+  let submitHandler: (value: string) => void = mainSubmit
+  host.setSubmit((value) => { submitHandler(value) })
+
+  /** Show a prompt and wait for the submitted answer, or null on EOF. */
+  const ask = (prompt: PendingPrompt): Promise<string | null> =>
+    new Promise((resolve) => {
+      const finish = (value: string): void => {
+        submitHandler = mainSubmit
+        setPrompt(null)
+        resolve(value)
+      }
+      submitHandler = finish
+      setPrompt(prompt)
+    })
 
   // Terminal answers every approval and ask-user question; the single-user REPL
   // is the one human answerer for the whole process (root and owned children).
   // Both registrations are effect-scoped: the owning fiber unwinds them when
   // the tree disposes, so the runner holds no manual disposers.
-
-  /** Show a prompt and wait for the submitted answer, or null on EOF. */
-  const ask = (prompt: PendingPrompt): Promise<string | null> =>
-    new Promise((resolve) => {
-      const finish = (value: string | null): void => {
-        setPrompt(null)
-        resolve(value)
-      }
-      host.setSubmit((value) => {
-        finish(value)
-      })
-      setPrompt(prompt)
-    })
 
   ctx.on('approval/request', async (request) => {
     if (request.signal?.aborted) return 'cancelled'
@@ -404,45 +416,36 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     host.set({ ...host.get(), items })
   })
 
-  // The main input loop: submit parses the line as a command or a message.
-  host.setSubmit((line) => {
-    const command = parseCommand(line)
-    void (async () => {
-      switch (command.kind) {
-        case 'exit': {
-          if (current !== undefined) await ctx.sessions.flush(current.agent.session)
+  // Resolve the startup session. With an explicit `--resume`, activate it
+  // directly; without one, offer this folder's sessions through the arrow-key
+  // picker when any exist, otherwise start fresh.
+  if (config.resume !== undefined) {
+    await activate({ kind: 'resume', id: config.resume })
+  } else {
+    const localSessions = sessionsInCwd(await ctx.sessionPersistence.list(), process.cwd())
+    if (localSessions.length > 0) {
+      submitHandler = (value) => {
+        const choice = resolveStartupChoice(value, localSessions)
+        if (choice.kind === 'exit') {
           io.exit(0)
           return
         }
-        case 'list': {
-          await printRoster()
-          return
-        }
-        case 'new':
-          await switchSession({ kind: 'new' })
-          return
-        case 'resume':
-          await switchSession({ kind: 'resume', id: command.id })
-          return
-        case 'help':
-          pushItem({ kind: 'system', text: HELP_TEXT })
-          return
-        case 'message': {
-          if (command.text.trim() === '' || current === undefined) return
-          pushItem({ kind: 'system', text: `> ${command.text}` })
-          current.agent.followup(createUserMessage({
-            content: [{ type: 'text', text: command.text }],
-            source: { kind: 'user' },
-          }))
-          await current.agent.whenIdle()
-          await ctx.sessions.flush(current.agent.session)
-          return
-        }
-        default:
-          return
+        setPrompt(null)
+        host.set({ ...host.get(), statusLine: 'starting…' })
+        submitHandler = () => {}
+        void activate(choice).then((ready) => {
+          if (ready) submitHandler = mainSubmit
+        })
       }
-    })().catch((error: unknown) => { fail(io, error) })
-  })
+      setPrompt({
+        kind: 'session-pick',
+        sessions: localSessions.map(header => `${header.id}  ${new Date(header.createdAt).toISOString()}`),
+      })
+      host.set({ ...host.get(), statusLine: 'pick a session to resume, or start fresh' })
+    } else {
+      await activate({ kind: 'new' })
+    }
+  }
 
   await renderApp(host)
 }

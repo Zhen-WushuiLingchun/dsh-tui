@@ -1,6 +1,6 @@
 {
   "name": "dsh-tui",
-  "description": "An interactive terminal (TUI) bundle for DeepSeek Harness, rendered with Ink: streams assistant/tool output in a colored live interface, resumes persisted sessions, and answers approval and ask-user prompts in the terminal.",
+  "description": "An interactive terminal (TUI) bundle for DeepSeek Harness, rendered with OpenTUI (SolidJS): streams assistant/tool output in a colored live interface, resumes persisted sessions with an arrow-key picker, and answers approval and ask-user prompts in the terminal.",
   "version": "0.3.0",
   "license": "MIT",
   "type": "module",
@@ -15,14 +15,13 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "lib/index.mjs",
-    "lib/startup.mjs",
+    "lib",
     "bin/dsh-tui.js",
     "cordis.patch.yml"
   ],
   "scripts": {
     "prepare": "tsdown",
-    "test": "node test/startup-picker.test.mjs"
+    "test": "node test/startup-picker.test.mjs && node --experimental-ffi test/tui-smoke.test.mjs"
   },
   "dsh": {
     "bundle": {
@@ -36,7 +35,11 @@
     "solid-js": "1.9.12"
   },
   "devDependencies": {
+    "@babel/core": "7.28.0",
+    "@babel/preset-typescript": "7.27.1",
     "@types/node": "^22.20.1",
+    "babel-plugin-module-resolver": "5.0.2",
+    "babel-preset-solid": "1.9.12",
     "tsdown": "^0.22.2"
   }
 }
