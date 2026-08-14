@@ -1,10 +1,10 @@
 # dsh-tui
 
-An interactive terminal (TUI) bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It turns a plain terminal into a chat REPL that drives the same agent, tools, and persistence the browser GUI uses — no browser required.
+An interactive terminal (TUI) bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It turns a plain terminal into a chat REPL that drives the same agent, tools, and persistence the browser GUI uses — no browser required. The interface is rendered with [Ink](https://github.com/vadimdemedes/ink) (React components in the terminal), giving it colored status, structured tool-call rows, and a live input line.
 
 What you get:
 
-- **Streamed output** — assistant text prints token-by-token, tool calls as compact `⏺ name args` lines, errors as `✖` diagnostics.
+- **Colored terminal UI** — assistant text, tool calls (`⏺ name args`), errors (`✖`), and the input line render as a live Ink interface with a status bar showing the model and session.
 - **Session persistence** — every session lands in the normal `$DSH_HOME/sessions` store, so `--list` and `--resume` reopen prior conversations.
 - **Approval & questions in the terminal** — `approval/request` prompts (`[y/N]`) and `ask_user` questions (numbered single/multi-select, or free text) answer right in the REPL.
 - **Full tool surface** — mounts over `@deepseek-ai/dsh-base`, so shell, filesystem, skills, subagents, workflows, goals, and every other base tool stay available.
@@ -96,7 +96,8 @@ None; the runner adds nothing to the request prefix.
 
 ## Known Limitations and Deferred Work
 
-- **One session at a time, line-oriented** — the REPL switches sessions only via `/new` or `/resume <id>`; there is no multi-pane view of several sessions at once. No TTY escape-sequence framing or history search is implemented beyond the terminal's own line editing.
+- **One session at a time** — the REPL switches sessions only via `/new` or `/resume <id>`; there is no multi-pane view of several sessions at once.
+- **Ink requires a real TTY** — the interactive UI refuses to start under a non-TTY stdin (piped input, some CI runners). `--list` and `--help` still work there; interactive use needs a real terminal.
 - **`dsh-tui` requires `dsh` on `PATH`** — the shortcut is a launcher, not a self-contained binary; it forwards to the installed `dsh`.
 - **Subagent answers surface on one terminal** — owned child agents' approval and ask-user prompts print in the same stream as the root session; there is no per-session prompt routing.
 - **Pre-release coupling** — the bundle imports `@deepseek-ai/dsh-*` APIs that may change while DeepSeek Harness is unreleased. Reinstall (or re-resolve) this bundle after upgrading the harness if a row fails to mount.

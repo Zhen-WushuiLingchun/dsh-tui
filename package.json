@@ -1,7 +1,7 @@
 {
   "name": "dsh-tui",
-  "description": "An interactive terminal (TUI) bundle for DeepSeek Harness: a readline REPL that streams assistant/tool output, resumes persisted sessions, and answers approval and ask-user prompts in the terminal.",
-  "version": "0.2.0",
+  "description": "An interactive terminal (TUI) bundle for DeepSeek Harness, rendered with Ink: streams assistant/tool output in a colored live interface, resumes persisted sessions, and answers approval and ask-user prompts in the terminal.",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.mjs",
@@ -30,9 +30,13 @@
     }
   },
   "dependencies": {
-    "commander": "^15.0.0"
+    "commander": "^15.0.0",
+    "ink": "7.1.1",
+    "react": "19.2.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.1",
+    "@types/react": "19.2.0",
     "tsdown": "^0.22.2"
   }
 }
