@@ -1,0 +1,45 @@
+# The dsh-tui bundle patch: the interactive terminal surface over the dsh-base
+# layer. Applied after dsh-base's insert; rows here override base rows by id,
+# with the profile's own cordis.patch.yml and any --patch overlays still to
+# come.
+#
+# Like headless, this surface mounts no Host, HTTP server, Web runtime, or
+# browser plugin: the base keeps every model-facing row in the host plane (the
+# single-session composition), and this patch only supplies the coding persona,
+# tool mode, and the terminal's own startup + runner rows.
+
+- id: system-prompt
+  config:
+    persona: >-
+      You are a coding agent powered by the {{model}} model. Your working directory is {{cwd}}.
+
+# The shared module-reload HMR row stays off; the launcher's watch-only
+# fallback still keeps the user patch layers live until the run exits.
+- id: hmr
+  disabled: true
+
+- id: tools
+  config:
+    # Keep the same temporary process-wide Code Mode opt-in as the Web surface.
+    mode: !!js process.env.DSH_TOOLS_MODE
+
+- insert:
+    # Code Mode is a core execution capability, provided by the dsh
+    # installation (not this bundle).
+    - id: code-runtime
+      name: '@deepseek-ai/dsh-code-runtime-worker-thread'
+
+    # Ordinary provider for the parsed terminal flags. Its plugin-level
+    # injection waits for cmdlineArgs; no launcher metadata or special row kind
+    # is needed.
+    - id: tui-startup
+      name: 'dsh-tui/startup'
+
+    # The interactive REPL driver, resolved from the injected tuiStartup
+    # provider. It reads and writes the process streams directly; no server.
+    - id: tui-runner
+      name: 'dsh-tui'
+      inject: [tuiStartup]
+      config:
+        resume: !!js ctx.tuiStartup.resume
+        list: !!js ctx.tuiStartup.list

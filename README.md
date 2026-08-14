@@ -1,0 +1,84 @@
+# dsh-tui
+
+An interactive terminal (TUI) bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It turns a plain terminal into a chat REPL that drives the same agent, tools, and persistence the browser GUI uses — no browser required.
+
+What you get:
+
+- **Streamed output** — assistant text prints token-by-token, tool calls as compact `⏺ name args` lines, errors as `✖` diagnostics.
+- **Session persistence** — every session lands in the normal `$DSH_HOME/sessions` store, so `--list` and `--resume` reopen prior conversations.
+- **Approval & questions in the terminal** — `approval/request` prompts (`[y/N]`) and `ask_user` questions (numbered single/multi-select, or free text) answer right in the REPL.
+- **Full tool surface** — mounts over `@deepseek-ai/dsh-base`, so shell, filesystem, skills, subagents, workflows, goals, and every other base tool stay available.
+
+## Requirements
+
+- A DeepSeek Harness installation whose `dsh` CLI is on `PATH`. The bundle resolves its `@deepseek-ai/dsh-*` imports from that installation at runtime through the profile module fallback, so it needs no monorepo checkout.
+- pnpm (for `dsh plugin add`).
+
+## Install
+
+Install straight from a git host into a profile (the profile is created on first use):
+
+```sh
+dsh plugin --profile tui add github:you/dsh-tui
+```
+
+Or install a local checkout / packed tarball:
+
+```sh
+dsh plugin --profile tui add ./dsh-tui
+dsh plugin --profile tui add ./dsh-tui-0.1.0.tgz
+```
+
+A git install fetches sources, so pnpm ≥10 blocks the package's `prepare` build script until you allowlist it. The first `add` fails with pnpm's `allowBuilds` hint and a dsh pointer at the profile's `pnpm-workspace.yaml`; copy the printed key there and re-run:
+
+```yaml
+allowBuilds:
+  dsh-tui: true
+```
+
+That allowance is permission to run this package's code at install time. Only allow packages whose source you trust, and pin a commit (`github:you/dsh-tui#<sha>`) so a later push cannot silently change what runs. Publishing to npm (prebuilt `lib/`) or shipping a tarball avoids the allowance entirely.
+
+## Run
+
+```sh
+dsh --profile tui               # start a fresh session
+dsh --profile tui --resume <id> # resume a persisted session
+dsh --profile tui --list        # list persisted sessions and exit
+dsh --profile tui --help        # this app's flags
+```
+
+### In-REPL commands
+
+```
+/exit, /quit, /q   leave the REPL (also Ctrl+D)
+/list              print the persisted session roster
+/new               start a fresh session
+/resume <id>       switch to a persisted session
+/help              show this help
+anything else      send an ordinary message
+```
+
+### The `dsh-tui` shortcut
+
+The package ships a `dsh-tui` bin that just runs `dsh --profile tui <args...>`. After a global link it is available directly:
+
+```sh
+pnpm link --global   # inside this repository
+dsh-tui              # same as: dsh --profile tui
+dsh-tui --resume <id>
+```
+
+## Model Experience
+
+None, as the runner submits each line as an ordinary user message; prompts and tools belong to `@deepseek-ai/dsh-base` and this bundle's rows.
+
+#### KV Cache effect
+
+None; the runner adds nothing to the request prefix.
+
+## Known Limitations and Deferred Work
+
+- **One session at a time, line-oriented** — the REPL switches sessions only via `/new` or `/resume <id>`; there is no multi-pane view of several sessions at once. No TTY escape-sequence framing or history search is implemented beyond the terminal's own line editing.
+- **`dsh-tui` requires `dsh` on `PATH`** — the shortcut is a launcher, not a self-contained binary; it forwards to the installed `dsh`.
+- **Subagent answers surface on one terminal** — owned child agents' approval and ask-user prompts print in the same stream as the root session; there is no per-session prompt routing.
+- **Pre-release coupling** — the bundle imports `@deepseek-ai/dsh-*` APIs that may change while DeepSeek Harness is unreleased. Reinstall (or re-resolve) this bundle after upgrading the harness if a row fails to mount.

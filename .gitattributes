@@ -1,0 +1,3 @@
+# Normalize line endings so the repo is consistent across Windows checkout
+# and GitHub clones; text files use LF in the object store.
+* text=auto eol=lf
