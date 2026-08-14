@@ -1,10 +1,10 @@
 # dsh-tui
 
-An interactive terminal (TUI) bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It turns a plain terminal into a chat REPL that drives the same agent, tools, and persistence the browser GUI uses — no browser required. The interface is rendered with [Ink](https://github.com/vadimdemedes/ink) (React components in the terminal), giving it colored status, structured tool-call rows, and a live input line.
+An interactive terminal (TUI) bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It turns a plain terminal into a chat REPL that drives the same agent, tools, and persistence the browser GUI uses — no browser required. The interface is rendered with [OpenTUI](https://github.com/sst/opentui) (the SolidJS terminal UI used by opencode), giving it colored status, structured tool-call rows, markdown rendering, and a live input line.
 
 What you get:
 
-- **Colored terminal UI** — assistant text, tool calls (`⏺ name args`), errors (`✖`), and the input line render as a live Ink interface with a status bar showing the model and session.
+- **Colored terminal UI** — assistant text, tool calls (`⏺ name args`), errors (`✖`), and the input line render as a live OpenTUI/SolidJS interface with a status bar showing the model and session.
 - **Session persistence** — every session lands in the normal `$DSH_HOME/sessions` store, so `--list` and `--resume` reopen prior conversations.
 - **Approval & questions in the terminal** — `approval/request` prompts (`[y/N]`) and `ask_user` questions (numbered single/multi-select, or free text) answer right in the REPL.
 - **Full tool surface** — mounts over `@deepseek-ai/dsh-base`, so shell, filesystem, skills, subagents, workflows, goals, and every other base tool stay available.
@@ -13,6 +13,13 @@ What you get:
 
 - A DeepSeek Harness installation whose `dsh` CLI is on `PATH`. The bundle resolves its `@deepseek-ai/dsh-*` imports from that installation at runtime through the profile module fallback, so it needs no monorepo checkout.
 - pnpm (for `dsh plugin add`).
+- **Node ≥ 26.1** with `node:ffi` available (OpenTUI's native backend). The shipped `dsh-tui` bin injects `NODE_OPTIONS=--experimental-ffi` automatically; if you run `dsh --profile tui` directly, set it yourself:
+
+```sh
+NODE_OPTIONS=--experimental-ffi dsh --profile tui
+```
+
+The `--experimental-ffi` flag prints a harmless `ExperimentalWarning` on startup. Older Node (e.g. 24) has no `node:ffi`, so OpenTUI cannot render.
 
 ## Install
 
@@ -97,7 +104,7 @@ None; the runner adds nothing to the request prefix.
 ## Known Limitations and Deferred Work
 
 - **One session at a time** — the REPL switches sessions only via `/new` or `/resume <id>`; there is no multi-pane view of several sessions at once.
-- **Ink requires a real TTY** — the interactive UI refuses to start under a non-TTY stdin (piped input, some CI runners). `--list` and `--help` still work there; interactive use needs a real terminal.
+- **OpenTUI requires a real TTY** — the interactive UI needs a real terminal (a TTY stdin/stdout). Under piped input or some CI runners it loads but cannot render input; `--list` and `--help` still work there.
 - **`dsh-tui` requires `dsh` on `PATH`** — the shortcut is a launcher, not a self-contained binary; it forwards to the installed `dsh`.
 - **Subagent answers surface on one terminal** — owned child agents' approval and ask-user prompts print in the same stream as the root session; there is no per-session prompt routing.
 - **Pre-release coupling** — the bundle imports `@deepseek-ai/dsh-*` APIs that may change while DeepSeek Harness is unreleased. Reinstall (or re-resolve) this bundle after upgrading the harness if a row fails to mount.

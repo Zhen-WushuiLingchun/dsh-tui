@@ -1,16 +1,14 @@
 /**
- * dsh-tui — interactive terminal REPL driver. The bundle patch rides over
- * dsh-base without Host, HTTP, or browser plugins; this runner creates or
- * resumes one Agent through the core registry, streams assistant text and tool
- * calls to stdout, answers approval and ask-user questions from the terminal,
- * and drives an ordinary readline REPL until `/exit` or EOF.
+ * dsh-tui — interactive terminal REPL driver, rendered with OpenTUI (SolidJS)
+ * in the style of opencode. The bundle patch rides over dsh-base without Host,
+ * HTTP, or browser plugins; this runner creates or resumes one Agent through
+ * the core registry, streams assistant/tool output to a live terminal UI,
+ * answers approval and ask-user questions, and drives the REPL until `/exit`.
  *
  * @module dsh-tui
  */
 
 import { randomUUID } from 'node:crypto'
-import React from 'react'
-import { render } from 'ink'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -27,7 +25,7 @@ import type { AskUserQuestionAnswer, AskUserQuestionOption, AskUserQuestionReque
 // and the cmdline Context merge for the appExit host value.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
-import { App, createHost, type Host, type PendingPrompt, type StreamItem } from './ui.tsx'
+import { createHost, renderApp, type Host, type PendingPrompt, type StreamItem } from './ui.tsx'
 
 /** Stable Cordis plugin name. */
 export const name = 'tui-runner'
@@ -240,7 +238,7 @@ function fail(io: TuiIo, error: unknown): void {
 }
 
 /**
- * Run the interactive REPL end to end, rendering through Ink.
+ * Run the interactive REPL end to end, rendering through OpenTUI.
  * @param ctx - plugin context carrying core services and the launcher-provided exit request.
  * @param config - validated resume/list config.
  * @param io - process-facing effects.
@@ -274,14 +272,11 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
   if (config.resume === undefined) {
     const localSessions = sessionsInCwd(await ctx.sessionPersistence.list(), process.cwd())
     if (localSessions.length > 0) {
-      const host = createHost({ items: [], prompt: null, inputValue: '', statusLine: 'booting…' })
+      const host = createHost({ items: [], prompt: null, statusLine: 'pick a session to resume, or start fresh' })
       const wait = new Promise<string | null>((resolve) => {
-        let resolver: ((value: string | null) => void) | undefined
-        resolver = resolve
-        host.setSubmit(() => {
-          const value = host.get().inputValue
-          host.set({ ...host.get(), inputValue: '', prompt: null })
-          resolver(value)
+        host.setSubmit((value) => {
+          host.set({ items: [], prompt: null, statusLine: 'pick a session to resume, or start fresh' })
+          resolve(value)
         })
       })
       host.set({
@@ -290,12 +285,10 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
           kind: 'session-pick',
           sessions: localSessions.map(header => `${header.id}  ${new Date(header.createdAt).toISOString()}`),
         },
-        inputValue: '',
         statusLine: 'pick a session to resume, or start fresh',
       })
-      const instance = render(React.createElement(App, { host }))
+      await renderApp(host)
       const answer = await wait
-      instance.unmount()
       initial = resolveStartupChoice(answer, localSessions)
     }
   } else {
@@ -308,7 +301,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
   }
 
   let current: LiveSession | undefined
-  const host = createHost({ items: [], prompt: null, inputValue: '', statusLine: 'starting…' })
+  const host = createHost({ items: [], prompt: null, statusLine: 'starting…' })
   const pushItem = (item: StreamItem): void => {
     const state = host.get()
     host.set({ ...state, items: [...state.items, item] })
@@ -361,9 +354,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
         setPrompt(null)
         resolve(value)
       }
-      host.setSubmit(() => {
-        const value = host.get().inputValue
-        host.set({ ...host.get(), inputValue: '' })
+      host.setSubmit((value) => {
         finish(value)
       })
       setPrompt(prompt)
@@ -414,10 +405,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
   })
 
   // The main input loop: submit parses the line as a command or a message.
-  host.setSubmit(() => {
-    const state = host.get()
-    const line = state.inputValue
-    host.set({ ...state, inputValue: '' })
+  host.setSubmit((line) => {
     const command = parseCommand(line)
     void (async () => {
       switch (command.kind) {
@@ -456,7 +444,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     })().catch((error: unknown) => { fail(io, error) })
   })
 
-  render(React.createElement(App, { host }))
+  await renderApp(host)
 }
 
 /**
