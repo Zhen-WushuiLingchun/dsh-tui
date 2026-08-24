@@ -55,6 +55,8 @@ const state = (overrides = {}) => ({
   cwd: 'D:\\dsh-dev\\dsh-tui',
   model: 'deepseek-official/deepseek-v4-pro',
   session: 'session-d85c3a78-0f7e-57b1-edf6-2c1a4b7d9e30',
+  imageInput: 'unsupported',
+  draftImages: [],
   telemetry: {
     context: { used: 552_482, window: 1_000_000, source: 'pressure' },
     inventory: { plugins: 47, mcp: 2, known: true },
@@ -141,6 +143,26 @@ await withApp(state(), WIDE, async (app) => {
   const panel = composer(rows(await settle(app)))
   assert.match(panel.runtime, /deepseek-official\/deepseek-v4-pro/, 'a wide panel names the provider too')
 })
+
+await withApp(
+  state({
+    model: 'deepseek-official/deepseek-v4-flash-vision-exp',
+    imageInput: 'supported',
+    draftImages: [{ name: 'black-hole.jpg', bytes: 42_000 }],
+  }),
+  NORMAL,
+  async (app) => {
+    const panel = composer(rows(await settle(app)))
+    assert.match(panel.label, /1 image · \/detach/, 'image drafts are visible without adding a composer row')
+    assert.match(panel.input, /describe the attached image/, 'the image-aware placeholder explains image-only sends')
+    assert.match(panel.runtime, /◇ vision/, 'the exact adapter capability appears as a low-priority runtime chip')
+    assert.equal(
+      [panel.label, panel.input, panel.runtime].filter(line => line.includes('▌')).length,
+      3,
+      'image drafts keep the permanent composer at exactly three panel rows',
+    )
+  },
+)
 
 // Model and context survive every width, including a pathological model id,
 // and the strip degrades instead of clipping.
@@ -244,6 +266,22 @@ for (const size of [WIDE, NORMAL, COMPACT]) {
     assert.match(frame, /ctrl\+o details/, `${label}: the disclosure shortcut is discoverable`)
   })
 }
+
+await withApp(
+  state({
+    items: [{
+      kind: 'attachment',
+      role: 'user',
+      image: { name: 'black-hole.jpg', mediaType: 'image/jpeg', bytes: 42_000, width: 1920, height: 1080 },
+    }],
+  }),
+  NORMAL,
+  async (app) => {
+    const frame = await settle(app)
+    assert.match(frame, /◇ image {2}black-hole\.jpg · 1920×1080 · jpg · 41 KiB/, 'durable image metadata renders as a transcript row')
+    assert.doesNotMatch(frame, /deepseek harness/, 'an image-only message dismisses the empty-state splash')
+  },
+)
 
 // ── Activity expands globally or one row at a time ──────────────────────────
 await withApp(state({ items: conversation() }), NORMAL, async (app) => {

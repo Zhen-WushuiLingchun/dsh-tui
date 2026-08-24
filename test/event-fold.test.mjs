@@ -3,7 +3,7 @@
 // stream module, so the package remains testable outside the host monorepo.
 
 import { strict as assert } from 'node:assert'
-import { foldEvent, summarizeToolCall } from '../lib/stream.mjs'
+import { foldEvent, projectTranscript, summarizeToolCall } from '../lib/stream.mjs'
 
 const event = (type, seq, data) => ({ type, seq, time: 1_700_000_000_000 + seq, data })
 
@@ -116,5 +116,64 @@ foldEvent(items, event('tool/result', 10, {
 
 assert.equal(items.at(-1).status, 'error')
 assert.equal(items.at(-1).output, 'command failed')
+
+const image = {
+  attachmentId: 'sha256-image',
+  mediaType: 'image/jpeg',
+  bytes: 42_000,
+  width: 1920,
+  height: 1080,
+  name: 'black-hole.jpg',
+}
+const history = [
+  { ...event('user/message', 11, {
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'image', attachment: image }, { type: 'text', text: 'Describe this image.' }],
+  }), surfaceOp: 'append' },
+  { ...event('assistant/message', 12, {
+    turn: 2,
+    step: 0,
+    message: {
+      role: 'assistant',
+      source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash-vision-exp' },
+      content: [{ type: 'text', text: 'It is a black hole.' }],
+    },
+  }), surfaceOp: 'append' },
+  { ...event('assistant/message', 13, {
+    turn: 2,
+    step: 1,
+    message: {
+      role: 'assistant',
+      source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-flash-vision-exp' },
+      content: [{ type: 'text', text: 'model-only compacted copy' }],
+    },
+  }), surfaceOp: { op: 'replace', start: 11, end: 12 }, sourceEventSeqs: [11, 12] },
+]
+const projected = projectTranscript(history)
+assert.deepEqual(projected.map(item => item.kind), ['attachment', 'user', 'assistant'])
+assert.equal(projected[0].role, 'user')
+assert.deepEqual(projected[0].image, {
+  name: 'black-hole.jpg', mediaType: 'image/jpeg', bytes: 42_000, width: 1920, height: 1080,
+})
+assert.equal(projected[1].text, 'Describe this image.')
+assert.equal(projected[2].text, 'It is a black hole.')
+assert.ok(projected.every(item => item.text !== 'model-only compacted copy'), 'replacement surface copies stay model-only')
+
+const toolImages = []
+foldEvent(toolImages, { ...event('tool/result', 14, {
+  turn: 3,
+  step: 0,
+  message: {
+    role: 'user',
+    source: { kind: 'tool', callId: 'read-image' },
+    content: [{
+      type: 'tool-result',
+      toolCallId: 'read-image',
+      content: [{ type: 'image', attachment: image }],
+    }],
+  },
+}), surfaceOp: 'append' })
+assert.match(toolImages[0].output, /black-hole\.jpg · 1920×1080 · image\/jpeg · 42000 bytes/)
 
 console.log('event-fold: all assertions passed')

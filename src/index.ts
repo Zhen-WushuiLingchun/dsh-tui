@@ -14,6 +14,7 @@ import z from '@deepseek-ai/schemastery'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentSetup, ModelSelection, ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-attachment'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
@@ -31,12 +32,24 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import { createHost, renderApp, type PendingPrompt, type UiState } from './ui.tsx'
-import { foldEvent, type StreamItem } from './stream.ts'
+import { foldEvent, projectTranscript, type StreamItem } from './stream.ts'
 import { EMPTY_TELEMETRY, readContextUsage, readInventory, type Telemetry } from './telemetry.ts'
+import { HELP_TEXT, parseCommand } from './commands.ts'
+import {
+  buildPromptContent,
+  detachDraft,
+  formatDraftList,
+  prepareDraftImage,
+  summarizeDrafts,
+  type DraftImage,
+} from './attachments.ts'
+import { createExitGate } from './lifecycle.ts'
 
 export { formatContext, formatTokens, readContextUsage, readInventory } from './telemetry.ts'
 
 export { foldEvent, renderToolArgs, summarizeToolCall } from './stream.ts'
+export { HELP_TEXT, parseCommand } from './commands.ts'
+export { createExitGate } from './lifecycle.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'tui-runner'
@@ -72,28 +85,6 @@ export const internals: { stdin: NodeJS.ReadableStream; stdout: NodeJS.WritableS
   stdout: process.stdout,
   stderr: process.stderr,
 }
-
-/**
- * One parsed REPL command. `/`-prefixed commands steer the session; anything
- * else is an ordinary user message (including a bare `/`-less slash typo).
- */
-export type TuiCommand =
-  | { kind: 'message'; text: string }
-  | { kind: 'exit' }
-  | { kind: 'list' }
-  | { kind: 'new' }
-  | { kind: 'resume'; id: string }
-  | { kind: 'help' }
-
-/** The slash commands the REPL understands. */
-export const HELP_TEXT = [
-  '/exit, /quit, /q   leave the REPL (also Ctrl+D)',
-  '/list              print the persisted session roster',
-  '/new               start a fresh session',
-  '/resume <id>       switch to a persisted session',
-  '/help              show this help',
-  'anything else      send an ordinary message',
-].join('\n')
 
 /** A live session the REPL owns; switching disposes the previous handle. */
 interface LiveSession {
@@ -137,20 +128,6 @@ async function resumeSession(
   })
   await handle.agent.whenIdle()
   return { agent: handle.agent, dispose: () => handle.dispose() }
-}
-
-/** Resolve one slash-command from a raw line. */
-export function parseCommand(line: string): TuiCommand {
-  const trimmed = line.trim()
-  if (trimmed === '/exit' || trimmed === '/quit' || trimmed === '/q') return { kind: 'exit' }
-  if (trimmed === '/list' || trimmed === '/sessions') return { kind: 'list' }
-  if (trimmed === '/new') return { kind: 'new' }
-  if (trimmed === '/help' || trimmed === '/h') return { kind: 'help' }
-  if (trimmed.startsWith('/resume ')) {
-    const id = trimmed.slice('/resume '.length).trim()
-    if (id !== '') return { kind: 'resume', id }
-  }
-  return { kind: 'message', text: line }
 }
 
 /** One persisted session rendered as one roster line, newest first. */
@@ -220,10 +197,22 @@ function fail(io: TuiIo, error: unknown): void {
  * @param io - process-facing effects.
  */
 export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void> {
+  const requestExit = createExitGate(io.exit)
   // Loader siblings mount concurrently. Await the complete application before
   // creating an Agent so its scoped tools and adapters are not half-composed.
   await ctx.get('loader')?.await()
   const selection = ctx.agentDefaultModel.currentSelection()
+  const attachments = ctx.get('attachments')
+  const llm = ctx.get('llm')
+  let imageInput: UiState['imageInput'] = attachments === undefined ? 'unsupported' : 'unknown'
+  if (attachments !== undefined && llm !== undefined) {
+    try {
+      const info = await llm.resolveModelInfo(selection.provider, selection.model)
+      imageInput = info.inputModalities?.includes('image') === true ? 'supported' : 'unsupported'
+    } catch {
+      imageInput = 'unknown'
+    }
+  }
 
   const printRoster = async (): Promise<void> => {
     const headers = await ctx.sessionPersistence.list()
@@ -237,7 +226,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
   // `--list` is a boot-time roster dump: no agent is created and no TUI mounts.
   if (config.list) {
     await printRoster()
-    io.exit(0)
+    requestExit(0)
     return
   }
 
@@ -249,11 +238,24 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     cwd: process.cwd(),
     model: '',
     session: '',
+    imageInput,
+    draftImages: [],
     telemetry: EMPTY_TELEMETRY,
     notice: 'starting…',
     phase: 'idle',
   })
   let current: LiveSession | undefined
+  const drafts: DraftImage[] = []
+  let desiredExitCode = 0
+  let closeRequested = false
+
+  /** Stop OpenTUI first; appExit runs after its destroy callback restores the terminal. */
+  const closeUi = (code: number): void => {
+    if (code !== 0) desiredExitCode = code
+    if (closeRequested) return
+    closeRequested = true
+    host.close()
+  }
 
   /**
    * Re-read the runtime facts the status strip shows.
@@ -300,6 +302,11 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     host.set({ ...state, phase })
   }
 
+  const syncDrafts = (): void => {
+    const state = host.get()
+    host.set({ ...state, draftImages: summarizeDrafts(drafts) })
+  }
+
   const switchSession = async (target: { kind: 'new' } | { kind: 'resume'; id: string }): Promise<boolean> => {
     try {
       const next = target.kind === 'new'
@@ -307,11 +314,14 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
         : await resumeSession(ctx, selection, target.id)
       if (current !== undefined) await current.dispose()
       current = next
+      drafts.splice(0, drafts.length)
       const state = host.get()
       host.set({
         ...state,
+        items: projectTranscript(next.agent.session.events),
         model: `${selection.provider}/${selection.model}`,
         session: next.agent.session.id,
+        draftImages: [],
         notice: '',
       })
       // A resumed session already carries context pressure, and the plugin
@@ -328,7 +338,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
   const activate = async (target: { kind: 'new' } | { kind: 'resume'; id: string }): Promise<boolean> => {
     const ok = await switchSession(target)
     if (!ok || current === undefined) {
-      io.exit(1)
+      closeUi(1)
       return false
     }
     return true
@@ -336,12 +346,13 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
 
   // The main input loop: submit parses the line as a command or a message.
   const mainSubmit = (line: string): void => {
+    if (closeRequested) return
     const command = parseCommand(line)
     void (async () => {
       switch (command.kind) {
         case 'exit': {
           if (current !== undefined) await ctx.sessions.flush(current.agent.session)
-          io.exit(0)
+          closeUi(0)
           return
         }
         case 'list': {
@@ -357,20 +368,62 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
         case 'help':
           pushItem({ kind: 'system', text: HELP_TEXT })
           return
+        case 'attach': {
+          if (imageInput === 'unsupported') {
+            pushItem({ kind: 'system', text: `dsh: ${selection.model} does not declare image input` })
+            return
+          }
+          if (imageInput === 'unknown' || attachments === undefined) {
+            pushItem({ kind: 'system', text: 'dsh: image input could not be verified for the selected model route' })
+            return
+          }
+          try {
+            const draft = await prepareDraftImage(command.path, process.cwd(), drafts, attachments)
+            drafts.push(draft)
+            syncDrafts()
+            pushItem({ kind: 'system', text: `attached ${draft.name} · ${drafts.length} image${drafts.length === 1 ? '' : 's'} ready` })
+          } catch (error: unknown) {
+            pushItem({ kind: 'system', text: `dsh: ${error instanceof Error ? error.message : String(error)}` })
+          }
+          return
+        }
+        case 'attachments':
+          pushItem({ kind: 'system', text: formatDraftList(drafts) })
+          return
+        case 'detach': {
+          try {
+            pushItem({ kind: 'system', text: detachDraft(drafts, command.target) })
+            syncDrafts()
+          } catch (error: unknown) {
+            pushItem({ kind: 'system', text: `dsh: ${error instanceof Error ? error.message : String(error)}` })
+          }
+          return
+        }
         case 'message': {
-          if (command.text.trim() === '' || current === undefined) return
+          if ((command.text.trim() === '' && drafts.length === 0) || current === undefined) return
           const live = current
-          pushItem({ kind: 'user', text: command.text })
           // The rail reports the turn as in flight until the agent settles, so
           // a long silent tool step never looks like a hang.
           setPhase('working')
           try {
+            if (drafts.length > 0 && attachments === undefined) {
+              throw new Error('no DSH attachment store is mounted')
+            }
+            const content = drafts.length === 0
+              ? [{ type: 'text' as const, text: command.text }]
+              : await buildPromptContent(attachments, drafts, command.text)
             live.agent.followup(createUserMessage({
-              content: [{ type: 'text', text: command.text }],
+              content,
               source: { kind: 'user' },
             }))
+            if (drafts.length > 0) {
+              drafts.splice(0, drafts.length)
+              syncDrafts()
+            }
             await live.agent.whenIdle()
             await ctx.sessions.flush(live.agent.session)
+          } catch (error: unknown) {
+            pushItem({ kind: 'system', text: `dsh: ${error instanceof Error ? error.message : String(error)}` })
           } finally {
             setPhase('idle')
           }
@@ -379,7 +432,10 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
         default:
           return
       }
-    })().catch((error: unknown) => { fail(io, error) })
+    })().catch((error: unknown) => {
+      io.stderr.write(`dsh: ${error instanceof Error ? error.message : String(error)}\n`)
+      closeUi(1)
+    })
   }
 
   // The one active submit handler, routed per phase. The main loop is the
@@ -462,7 +518,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
       submitHandler = (value) => {
         const choice = resolveStartupChoice(value, localSessions)
         if (choice.kind === 'exit') {
-          io.exit(0)
+          closeUi(0)
           return
         }
         setPrompt(null)
@@ -482,11 +538,22 @@ export async function run(ctx: Context, config: Config, io: TuiIo): Promise<void
     }
   }
 
+  // An explicit pre-render activation can fail before a renderer exists to
+  // close. Exit directly in that one path; picker failures happen after mount.
+  if (closeRequested) {
+    requestExit(desiredExitCode)
+    return
+  }
+
   // The picker path activates after the UI mounts, so seed the inventory now:
   // the loader has settled by here even when no session exists yet.
   refreshTelemetry()
 
   await renderApp(host)
+  // OpenTUI resolves when Ctrl+C/Ctrl+D tears down the renderer. The Harness
+  // profile still owns services at that point, so request its normal shutdown
+  // instead of leaving the root Node process listening in the background.
+  requestExit(desiredExitCode)
 }
 
 /**
@@ -501,6 +568,11 @@ export function apply(ctx: Context, config: Config): void {
   if (exit === undefined) {
     throw new Error('tui-runner: the launcher must provide ctx.appExit before the tree mounts')
   }
-  const io: TuiIo = { stdin: internals.stdin, stdout: internals.stdout, stderr: internals.stderr, exit }
+  const io: TuiIo = {
+    stdin: internals.stdin,
+    stdout: internals.stdout,
+    stderr: internals.stderr,
+    exit: createExitGate(exit),
+  }
   void run(ctx, config, io).catch((error: unknown) => { fail(io, error) })
 }

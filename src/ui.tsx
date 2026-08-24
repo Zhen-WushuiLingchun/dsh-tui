@@ -16,9 +16,10 @@ import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show
 import type { Accessor, Setter } from 'solid-js'
 import { render, testRender, useKeyboard, useTerminalDimensions } from '@opentui/solid'
 import type { JSX } from '@opentui/solid'
-import { BoxRenderable, SyntaxStyle } from '@opentui/core'
+import { BoxRenderable, createCliRenderer, SyntaxStyle } from '@opentui/core'
 import type { MarkdownOptions, ScrollBoxRenderable } from '@opentui/core'
 import type { StreamItem } from './stream.ts'
+import { formatImageBytes, type DraftImageSummary } from './attachments.ts'
 import { HOLE, holeHeight, holeWidth } from './hole.ts'
 import type { HoleSize } from './hole.ts'
 import {
@@ -152,6 +153,10 @@ export interface UiState {
   model: string
   /** Session id for the identity strip; empty until a session is live. */
   session: string
+  /** Exact selected-route image capability resolved by the Harness adapter. */
+  imageInput: 'supported' | 'unsupported' | 'unknown'
+  /** Unsent local images; bytes remain runner-owned and never enter UiState. */
+  draftImages: DraftImageSummary[]
   /** Live runtime facts read from the harness; never estimated locally. */
   telemetry: Telemetry
   /** Short transient notice (`starting…`) shown while no turn is running. */
@@ -166,13 +171,19 @@ export interface Host {
   get(): UiState
   subscribe(listener: () => void): () => void
   submit(value: string): void
+  /** Tear down the real renderer; a no-op until renderApp binds it. */
+  close(): void
 }
 
 /** Create a minimal mutable host over an initial snapshot. */
-export function createHost(initial: UiState): Host & { setSubmit(handler: (value: string) => void): void } {
+export function createHost(initial: UiState): Host & {
+  setSubmit(handler: (value: string) => void): void
+  setClose(handler: () => void): void
+} {
   let state = initial
   const listeners = new Set<() => void>()
   let submitHandler: (value: string) => void = () => {}
+  let closeHandler: () => void = () => {}
   const host: Host = {
     set(next) {
       state = next
@@ -188,9 +199,13 @@ export function createHost(initial: UiState): Host & { setSubmit(handler: (value
     submit(value) {
       submitHandler(value)
     },
+    close() {
+      closeHandler()
+    },
   }
   return Object.assign(host, {
     setSubmit(handler: (value: string) => void): void { submitHandler = handler },
+    setClose(handler: () => void): void { closeHandler = handler },
   })
 }
 
@@ -543,6 +558,28 @@ function UserRow(props: { item: Extract<StreamItem, { kind: 'user' }>; measure: 
   )
 }
 
+function AttachmentRow(props: { item: Extract<StreamItem, { kind: 'attachment' }>; measure: number }) {
+  const image = (): Extract<StreamItem, { kind: 'attachment' }>['image'] => props.item.image
+  const type = (): string => image().mediaType.replace('image/', '').replace('jpeg', 'jpg')
+  const label = (): string => image().name ?? 'image'
+  return (
+    <box
+      flexShrink={0}
+      marginTop={1}
+      width={props.measure}
+      border={['left']}
+      borderColor={props.item.role === 'user' ? palette.cool : palette.accentDim}
+      paddingLeft={1}
+      paddingRight={1}
+    >
+      <text fg={palette.muted} wrapMode="word">
+        <span style={{ fg: props.item.role === 'user' ? palette.cool : palette.accentDim }}>◇ image</span>
+        {`  ${label()} · ${image().width}×${image().height} · ${type()} · ${formatImageBytes(image().bytes)}`}
+      </text>
+    </box>
+  )
+}
+
 function AssistantRow(props: { item: Extract<StreamItem, { kind: 'assistant' }>; measure: number }) {
   return (
     <box flexShrink={0} marginTop={1} width={props.measure} paddingLeft={2}>
@@ -657,6 +694,12 @@ function StreamRow(props: { item: StreamItem; expandAll: boolean; metrics: Metri
       <Match when={props.item.kind === 'assistant'}>
         <AssistantRow
           item={props.item as Extract<StreamItem, { kind: 'assistant' }>}
+          measure={props.metrics.stream}
+        />
+      </Match>
+      <Match when={props.item.kind === 'attachment'}>
+        <AttachmentRow
+          item={props.item as Extract<StreamItem, { kind: 'attachment' }>}
           measure={props.metrics.stream}
         />
       </Match>
@@ -900,6 +943,7 @@ function RuntimeStrip(props: {
   mode: { text: string; color: string }
   model: string
   telemetry: Telemetry
+  imageInput: UiState['imageInput']
   width: number
   compact: boolean
 }) {
@@ -914,6 +958,9 @@ function RuntimeStrip(props: {
       { text: props.mode.text, color: props.mode.color, mark: '' },
       ...props.model === '' ? [] : [{ text: props.model, color: palette.text, mark: '' }],
       { text: formatContext(usage, props.compact ? 12 : 22), color: bandColor(contextBand(usage)), mark: '' },
+      ...props.model !== '' && props.imageInput === 'supported'
+        ? [{ text: 'vision', color: palette.cool, mark: '◇' }]
+        : [],
       ...inventoryChips(props.telemetry.inventory, props.compact)
         .map(chip => ({ text: chip.text, color: palette.muted, mark: chip.mark })),
     ]
@@ -956,6 +1003,7 @@ function Composer(props: {
   mode: { text: string; color: string }
   model: string
   telemetry: Telemetry
+  imageInput: UiState['imageInput']
   note: string
   hints: Hint[]
   onInput: (value: string) => void
@@ -1010,6 +1058,7 @@ function Composer(props: {
             mode={props.mode}
             model={props.model}
             telemetry={props.telemetry}
+            imageInput={props.imageInput}
             width={inner()}
             compact={props.metrics.frame < 76}
           />
@@ -1117,6 +1166,9 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
   const placeholder = (): string => {
     const current = prompt()
     if (current === null) {
+      if (state().draftImages.length > 0) {
+        return metrics().frame < 76 ? 'describe image…' : 'describe the attached image · empty sends image-only'
+      }
       return metrics().frame < 76 ? 'ask anything…' : 'ask anything · /help for commands'
     }
     if (current.kind === 'approval') return 'y allow once · n reject · c cancel'
@@ -1181,6 +1233,8 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
   /** The right-hand note inside the panel's label row. */
   const note = createMemo(() => {
     if (isPick()) return 'enter to resume'
+    const count = state().draftImages.length
+    if (count > 0) return metrics().frame >= 64 ? `${count} image${count === 1 ? '' : 's'} · /detach` : `${count} image${count === 1 ? '' : 's'}`
     return metrics().frame >= 64 ? 'ctrl+o details' : ''
   })
 
@@ -1191,6 +1245,7 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
       ? [
         { key: 'enter', label: 'send' },
         { key: 'ctrl+o', label: 'details' },
+        ...state().imageInput === 'supported' ? [{ key: '/attach', label: 'image' }] : [],
         { key: 'pgup/pgdn', label: 'scroll' },
         { key: '/help', label: 'commands' },
         { key: 'ctrl+c', label: 'exit' },
@@ -1276,6 +1331,7 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
           mode={mode()}
           model={model()}
           telemetry={state().telemetry ?? EMPTY_TELEMETRY}
+          imageInput={state().imageInput}
           note={note()}
           hints={hints()}
           onInput={setInputValue}
@@ -1287,8 +1343,23 @@ export function App(props: { host: Host & { setSubmit(handler: (value: string) =
 }
 
 /** Mount the App through OpenTUI's renderer. */
-export function renderApp(host: Host & { setSubmit(handler: (value: string) => void): void }): Promise<void> {
-  return render(() => <App host={host} />)
+export async function renderApp(host: Host & {
+  setSubmit(handler: (value: string) => void): void
+  setClose(handler: () => void): void
+}): Promise<void> {
+  let resolveDestroyed: () => void = () => {}
+  const destroyed = new Promise<void>((resolve) => { resolveDestroyed = resolve })
+  const renderer = await createCliRenderer({ onDestroy: resolveDestroyed })
+  host.setClose(() => { renderer.destroy() })
+  try {
+    await render(() => <App host={host} />, renderer)
+    await destroyed
+  } catch (error: unknown) {
+    renderer.destroy()
+    throw error
+  } finally {
+    host.setClose(() => {})
+  }
 }
 
 /** Mount the App through OpenTUI's test renderer without a TTY. */
