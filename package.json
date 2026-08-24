@@ -1,7 +1,7 @@
 {
   "name": "dsh-tui",
   "description": "An Event Horizon-themed DeepSeek Harness TUI with a persistent composer, markdown replies, collapsible reasoning/tool activity, and session resume.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.mjs",
@@ -22,7 +22,8 @@
   ],
   "scripts": {
     "prepare": "tsdown",
-    "test": "node test/startup-picker.test.mjs && node test/event-fold.test.mjs && node --experimental-ffi test/layout.test.mjs && node --experimental-ffi test/tui-smoke.test.mjs",
+    "pretest": "tsdown",
+    "test": "node test/startup-picker.test.mjs && node test/command.test.mjs && node test/attachment.test.mjs && node test/lifecycle.test.mjs && node test/event-fold.test.mjs && node --experimental-ffi test/layout.test.mjs && node --experimental-ffi test/tui-smoke.test.mjs",
     "preview": "node --experimental-ffi scripts/preview.mjs"
   },
   "dsh": {

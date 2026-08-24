@@ -5,13 +5,24 @@
  * @module dsh-tui/stream
  */
 
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+
+/** Durable image metadata safe to render without reading attachment bytes. */
+export interface ImageSummary {
+  name?: string
+  mediaType: string
+  bytes: number
+  width: number
+  height: number
+}
 
 /** One entry in the rendered conversation transcript. */
 export type StreamItem =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string; streamKey?: string }
+  | { kind: 'attachment'; role: 'user' | 'assistant'; image: ImageSummary; streamKey?: string }
   | { kind: 'thinking'; text: string; streamKey?: string; status: 'streaming' | 'done' }
   | {
     kind: 'tool'
@@ -68,6 +79,30 @@ function blockKind(type: string): 'assistant' | 'thinking' | undefined {
   return undefined
 }
 
+function imageSummary(attachment: ImageAttachmentRef): ImageSummary {
+  return {
+    ...attachment.name === undefined ? {} : { name: attachment.name },
+    mediaType: attachment.mediaType,
+    bytes: attachment.bytes,
+    width: attachment.width,
+    height: attachment.height,
+  }
+}
+
+function upsertImage(
+  items: StreamItem[],
+  role: 'user' | 'assistant',
+  key: string,
+  attachment: ImageAttachmentRef,
+): void {
+  const existing = items.find(item => item.kind === 'attachment' && item.streamKey === key)
+  if (existing?.kind === 'attachment') {
+    existing.image = imageSummary(attachment)
+    return
+  }
+  items.push({ kind: 'attachment', role, image: imageSummary(attachment), streamKey: key })
+}
+
 function upsertBlock(
   items: StreamItem[],
   kind: 'assistant' | 'thinking',
@@ -112,6 +147,10 @@ function flattenResultContent(blocks: readonly ContentBlock[]): string {
   const parts: string[] = []
   for (const block of blocks) {
     if (block.type === 'text' || block.type === 'reasoning') parts.push(block.text)
+    else if (block.type === 'image') {
+      const image = block.attachment
+      parts.push(`[image: ${image.name ?? 'image'} · ${image.width}×${image.height} · ${image.mediaType} · ${image.bytes} bytes]`)
+    }
     else if (block.type === 'tool-result') parts.push(flattenResultContent(block.content))
   }
   const text = parts.filter(Boolean).join('\n').trim()
@@ -121,7 +160,25 @@ function flattenResultContent(blocks: readonly ContentBlock[]): string {
 
 /** Fold one session event into the mutable transcript array. */
 export function foldEvent(items: StreamItem[], event: SessionEvent): void {
+  // rc.2 surface replacements are model-only compaction material. A human
+  // transcript keeps the append-origin messages the user actually saw.
+  if (
+    (event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'tool/result')
+    && event.surfaceOp !== undefined
+    && event.surfaceOp !== 'append'
+  ) return
+
   switch (event.type) {
+    case 'user/message': {
+      if (event.data.source.kind !== 'user') break
+      for (const [index, block] of event.data.content.entries()) {
+        if (block.type === 'text' && block.text !== '') items.push({ kind: 'user', text: block.text })
+        else if (block.type === 'image') {
+          upsertImage(items, 'user', `user:${event.seq}:${index}`, block.attachment)
+        }
+      }
+      break
+    }
     case 'assistant/chunk': {
       const chunk = event.data.chunk
       if (chunk.type === 'block-start') {
@@ -143,20 +200,35 @@ export function foldEvent(items: StreamItem[], event: SessionEvent): void {
             chunk.block.text,
             'done',
           )
+        } else if (chunk.block.type === 'image') {
+          upsertImage(
+            items,
+            'assistant',
+            streamKey(event.data.turn, event.data.step, chunk.index),
+            chunk.block.attachment,
+          )
         }
       }
       break
     }
     case 'assistant/message': {
       for (const [index, block] of event.data.message.content.entries()) {
-        if (block.type !== 'text' && block.type !== 'reasoning') continue
-        upsertBlock(
-          items,
-          block.type === 'text' ? 'assistant' : 'thinking',
-          streamKey(event.data.turn, event.data.step, index),
-          block.text,
-          'done',
-        )
+        if (block.type === 'text' || block.type === 'reasoning') {
+          upsertBlock(
+            items,
+            block.type === 'text' ? 'assistant' : 'thinking',
+            streamKey(event.data.turn, event.data.step, index),
+            block.text,
+            'done',
+          )
+        } else if (block.type === 'image') {
+          upsertImage(
+            items,
+            'assistant',
+            streamKey(event.data.turn, event.data.step, index),
+            block.attachment,
+          )
+        }
       }
       break
     }
@@ -192,4 +264,11 @@ export function foldEvent(items: StreamItem[], event: SessionEvent): void {
     default:
       break
   }
+}
+
+/** Rebuild the visible conversation ledger from an rc.2 session log. */
+export function projectTranscript(events: readonly SessionEvent[]): StreamItem[] {
+  const items: StreamItem[] = []
+  for (const event of events) foldEvent(items, event)
+  return items
 }

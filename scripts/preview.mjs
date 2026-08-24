@@ -20,6 +20,8 @@ const base = {
   cwd: 'D:\\dsh-dev\\dsh-tui',
   model: 'deepseek-official/deepseek-v4-pro',
   session: 'session-d85c3a78-0f7e-57b1-edf6-2c1a4b7d9e30',
+  imageInput: 'unsupported',
+  draftImages: [],
   telemetry: {
     context: { used: 552_482, window: 1_000_000, source: 'pressure' },
     inventory: { plugins: 47, mcp: 2, known: true },
